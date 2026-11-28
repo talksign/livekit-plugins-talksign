@@ -1,0 +1,165 @@
+"""Talksign AvatarSession with a real AgentSession, a fake room and a fake Talksign API."""
+
+from __future__ import annotations
+
+import asyncio
+
+import numpy as np
+import pytest
+
+from livekit import rtc
+from livekit.agents import Agent, AgentSession
+from livekit.agents.voice.io import TextOutput
+from livekit.plugins import talksign
+
+from .conftest import BASE, KEY, H, W, color_of
+from .fakes import FakeAudioOutput, FakeRoom, aiter_frames, tone
+
+
+class RecordingTextOutput(TextOutput):
+    """Stands in for RoomIO's transcription output."""
+
+    def __init__(self) -> None:
+        super().__init__(label="Recorder", next_in_chain=None)
+        self.text: list[str] = []
+
+    async def capture_text(self, text: str) -> None:
+        self.text.append(text)
+
+    def flush(self) -> None:
+        self.text.append("<flush>")
+
+
+@pytest.fixture
+def captured(monkeypatch):
+    frames: list[tuple[float, rtc.VideoFrame]] = []
+    original = rtc.VideoSource.capture_frame
+
+    def capture(self, frame, **kw):
+        frames.append((asyncio.get_running_loop().time(), frame))
+        return original(self, frame, **kw)
+
+    monkeypatch.setattr(rtc.VideoSource, "capture_frame", capture)
+    return frames
+
+
+def colors(frames, since=0.0):
+    out = []
+    for t, f in frames:
+        if t < since:
+            continue
+        assert (f.width, f.height, f.type) == (W, H, rtc.VideoBufferType.RGB24)
+        out.append(color_of(np.frombuffer(bytes(f.data), dtype=np.uint8).reshape(H, W, 3)))
+    return out
+
+
+def runs(cs):
+    return [c for i, c in enumerate(cs) if i == 0 or cs[i - 1] != c]
+
+
+async def setup(**kw):
+    session = AgentSession()
+    speaker = FakeAudioOutput()
+    session.output.audio = speaker
+    room = FakeRoom()
+    avatar = talksign.AvatarSession(
+        avatar_id="arthur",
+        sign_language="asl",
+        api_key=KEY,
+        base_url=BASE,
+        width=W,
+        height=H,
+        source_options={"crossfade_ms": 0},
+        **kw,
+    )
+    await avatar.start(session, room=room)  # before session.start, as in LiveKit's avatar examples
+    await session.start(Agent(instructions="test"))
+    recorder = RecordingTextOutput()
+    session.output.transcription = (
+        recorder  # what RoomIO does on start: the plugin must stay in front
+    )
+    return session, speaker, room, avatar, recorder
+
+
+async def test_signs_reply_and_publishes_video(fake_api, captured):
+    session, speaker, room, avatar, recorder = await setup()
+    try:
+        await asyncio.sleep(0.2)
+        audio = tone(0.6)
+        handle = session.say("Red blue. Green", audio=aiter_frames(audio))
+        await handle
+        await asyncio.sleep(1.4)
+    finally:
+        await avatar.aclose()
+        await session.aclose()
+
+    # video track published by the agent's own participant
+    assert avatar.avatar_identity == "agent-1"
+    [pub] = room.local_participant.published
+    assert (
+        isinstance(pub.track, rtc.LocalVideoTrack)
+        and pub.options.source == rtc.TrackSource.SOURCE_CAMERA
+    )
+    assert room.local_participant.unpublished == []  # room was never "connected" in this test
+
+    # reply text reached Echo in order, and the transcription chain still got it unchanged
+    assert fake_api.texts == ["Red blue.", "Green"]
+    assert "".join(t for t in recorder.text if t != "<flush>") == "Red blue. Green"
+
+    # audio untouched: the speaker got exactly the frames the agent produced
+    assert len(speaker.frames) == len(audio)
+    assert all(bytes(a.data) == bytes(b.data) for a, b in zip(speaker.frames, audio, strict=True))
+
+    cs = colors(captured)
+    assert len(cs) >= 30
+    seq = [c for c in runs(cs) if c in ("red", "blue", "green", "black")]
+    assert seq.index("red") < seq.index("blue") < seq.index("green")
+    assert seq[-1] == "black"
+
+
+async def test_interruption_stops_signing(fake_api, captured):
+    session, speaker, room, avatar, recorder = await setup()
+    loop = asyncio.get_running_loop()
+    try:
+        long = " ".join(["red", "blue"] * 10) + "."
+        handle = session.say(long, audio=aiter_frames(tone(5.0)))
+        await asyncio.sleep(0.8)
+        assert avatar.is_signing
+        t_int = loop.time()
+        session.interrupt()
+        await handle
+        assert handle.interrupted
+        await asyncio.sleep(0.6)
+        assert not avatar.is_signing
+    finally:
+        await avatar.aclose()
+        await session.aclose()
+    before = colors(captured)
+    after = colors(captured, since=t_int + 0.2)
+    assert "red" in before and "blue" in before
+    assert after and after[-5:] == ["black"] * 5
+    assert after.count("red") + after.count("blue") == 0
+
+
+async def test_clean_shutdown_restores_session(fake_api, captured):
+    session, speaker, room, avatar, recorder = await setup()
+    room.connected = True
+    session.say("blue.", audio=aiter_frames(tone(0.2)))
+    await asyncio.sleep(0.5)
+    await avatar.aclose()
+    await avatar.aclose()  # idempotent
+    assert session.output.transcription is recorder  # our wrapper removed
+    assert room.local_participant.unpublished == ["TR_0"]
+    assert avatar._source is None and avatar._video_task is None
+    assert avatar._client._http.is_closed  # owned client closed
+    n = len(captured)
+    await asyncio.sleep(0.2)
+    assert len(captured) == n  # no more frames
+    session.output.transcription = RecordingTextOutput()  # no re-wrap after close
+    assert isinstance(session.output.transcription, RecordingTextOutput)
+    await session.aclose()
+
+
+def test_missing_key_raises():
+    with pytest.raises(talksign.TalksignException):
+        talksign.AvatarSession()
