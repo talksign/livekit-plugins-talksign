@@ -28,8 +28,11 @@ dependencies = ["livekit-agents>=1.9.0", "talksign[video]>=0.2.0"]
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "respx>=0.21", "ruff>=0.6"]
 
 [project.urls]
-Documentation = "https://developer.talksign.co/docs"
-Website = "https://talksign.co"
+Homepage = "https://talksign.co"
+Documentation = "https://github.com/talksign/livekit-plugins-talksign#readme"
+Repository = "https://github.com/talksign/livekit-plugins-talksign"
+Issues = "https://github.com/talksign/livekit-plugins-talksign/issues"
+Changelog = "https://github.com/talksign/livekit-plugins-talksign/blob/main/CHANGELOG.md"
 
 [tool.hatch.version]
 path = "livekit/plugins/talksign/version.py"
