@@ -137,7 +137,7 @@ class AvatarSession(BaseAvatarSession):
             fps=self._fps,
             **self._source_options,
         )
-        self._source.start()  # idle lookup + download begin before the room handshake, avatar shows sooner
+        self._source.start()  # idle lookup + download start before the room handshake
         await super().start(agent_session, room)
         self._session = agent_session
 
