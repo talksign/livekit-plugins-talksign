@@ -128,9 +128,6 @@ class AvatarSession(BaseAvatarSession):
 
     async def start(self, agent_session: AgentSession, room: rtc.Room) -> None:
         self._identity = room.local_participant.identity
-        await super().start(agent_session, room)
-        self._session = agent_session
-
         self._source = EchoFrameSource.from_client(
             self._client,
             avatar=self._avatar_id,
@@ -140,6 +137,10 @@ class AvatarSession(BaseAvatarSession):
             fps=self._fps,
             **self._source_options,
         )
+        self._source.start()  # idle lookup + download begin before the room handshake, avatar shows sooner
+        await super().start(agent_session, room)
+        self._session = agent_session
+
         self._video_source = rtc.VideoSource(self._width, self._height)
         self._attach_text_output(agent_session)
         agent_session.on("speech_created", self._on_speech_created)

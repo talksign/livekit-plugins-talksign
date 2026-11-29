@@ -163,3 +163,18 @@ async def test_clean_shutdown_restores_session(fake_api, captured):
 def test_missing_key_raises():
     with pytest.raises(talksign.TalksignException):
         talksign.AvatarSession()
+
+
+async def test_avatar_visible_almost_at_once_before_any_reply(fake_api, captured):
+    """The idle lookup + download start in AvatarSession.start(): the avatar shows within ~0.3 s."""
+    session, speaker, room, avatar, recorder = await setup()
+    try:
+        await asyncio.sleep(0.8)
+    finally:
+        await avatar.aclose()
+        await session.aclose()
+    cs = colors(captured)
+    assert fake_api.avatar_gets == 1 and fake_api.texts == []
+    assert "black" in cs and cs.index("black") <= 9, cs[
+        :12
+    ]  # <= 0.3 s of plain background at 30 FPS
