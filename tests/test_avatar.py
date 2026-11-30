@@ -234,3 +234,24 @@ async def test_attaches_when_session_has_no_transcription(fake_api, captured):
     finally:
         await avatar.aclose()
         await session.aclose()
+
+
+async def test_greeting_before_start_with_no_transcription(fake_api, captured):
+    """text_output=False + a greeting from on_enter: the first speech_created can come before the
+    session reports started; the avatar must attach then, not miss the greeting."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    session = AgentSession()
+    session.output.audio = FakeAudioOutput()
+    room = FakeRoom()
+    avatar = talksign.AvatarSession(api_key=KEY, base_url=BASE, width=W, height=H)
+    try:
+        await avatar.start(session, room=room)
+        assert session.output.transcription is None
+        avatar._on_speech_created(SimpleNamespace(speech_handle=MagicMock()))
+        wrapper = session.output.transcription
+        assert type(wrapper).__name__ == "_SigningTextOutput" and wrapper.next_in_chain is None
+    finally:
+        await avatar.aclose()
+        await session.aclose()

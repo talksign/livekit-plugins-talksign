@@ -1,5 +1,11 @@
 # livekit-plugins-talksign
 
+## 0.1.3
+
+- Fix: with room transcripts off (`RoomOptions(text_output=False)`), a greeting started from
+  `on_enter` before the session finished starting was not signed. The avatar now also attaches on
+  the first `speech_created`. Checked against a local LiveKit server.
+
 ## 0.1.2
 
 - Fix: `AvatarSession.start()` before the room is connected (LiveKit's documented order) no longer
