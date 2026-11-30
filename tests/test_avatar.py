@@ -72,8 +72,11 @@ async def setup(**kw):
         source_options={"crossfade_ms": 0},
         **kw,
     )
-    await avatar.start(session, room=room)  # before session.start, as in LiveKit's avatar examples
+    # before session.start and before the room connects, as in LiveKit's avatar examples
+    await avatar.start(session, room=room)
+    assert session.output.transcription is None  # must not turn RoomIO's text output off
     await session.start(Agent(instructions="test"))
+    room.connect()
     recorder = RecordingTextOutput()
     session.output.transcription = (
         recorder  # what RoomIO does on start: the plugin must stay in front
@@ -100,7 +103,7 @@ async def test_signs_reply_and_publishes_video(fake_api, captured):
         isinstance(pub.track, rtc.LocalVideoTrack)
         and pub.options.source == rtc.TrackSource.SOURCE_CAMERA
     )
-    assert room.local_participant.unpublished == []  # room was never "connected" in this test
+    assert room.local_participant.unpublished == ["TR_0"]  # unpublished on close
 
     # reply text reached Echo in order, and the transcription chain still got it unchanged
     assert fake_api.texts == ["Red blue.", "Green"]
@@ -143,7 +146,6 @@ async def test_interruption_stops_signing(fake_api, captured):
 
 async def test_clean_shutdown_restores_session(fake_api, captured):
     session, speaker, room, avatar, recorder = await setup()
-    room.connected = True
     session.say("blue.", audio=aiter_frames(tone(0.2)))
     await asyncio.sleep(0.5)
     await avatar.aclose()
@@ -178,3 +180,57 @@ async def test_avatar_visible_almost_at_once_before_any_reply(fake_api, captured
     assert "black" in cs and cs.index("black") <= 9, cs[
         :12
     ]  # <= 0.3 s of plain background at 30 FPS
+
+
+async def test_start_before_room_connects(fake_api, captured):
+    """avatar.start() runs before the room is connected: no error, video starts once connected."""
+    session = AgentSession()
+    session.output.audio = FakeAudioOutput()
+    room = FakeRoom()
+    avatar = talksign.AvatarSession(api_key=KEY, base_url=BASE, width=W, height=H)
+    try:
+        await avatar.start(session, room=room)  # would raise if it read room.local_participant
+        await asyncio.sleep(0.2)
+        assert room._local.published == []  # nothing published before the room connects
+        room.connect()
+        await asyncio.sleep(0.2)
+        assert len(room.local_participant.published) == 1
+        assert avatar.avatar_identity == "agent-1"
+    finally:
+        await avatar.aclose()
+        await session.aclose()
+
+
+async def test_keeps_roomio_transcription_on(fake_api, captured):
+    """Started before the session, the avatar leaves transcription unset so AgentSession.start
+    keeps RoomIO's text output; it then wraps RoomIO's output when that appears."""
+    session = AgentSession()
+    session.output.audio = FakeAudioOutput()
+    room = FakeRoom()
+    avatar = talksign.AvatarSession(api_key=KEY, base_url=BASE, width=W, height=H)
+    try:
+        await avatar.start(session, room=room)
+        assert session.output.transcription is None
+        roomio = RecordingTextOutput()
+        session.output.transcription = roomio  # RoomIO.start, inside AgentSession.start
+        wrapper = session.output.transcription
+        assert type(wrapper).__name__ == "_SigningTextOutput" and wrapper.next_in_chain is roomio
+    finally:
+        await avatar.aclose()
+        await session.aclose()
+
+
+async def test_attaches_when_session_has_no_transcription(fake_api, captured):
+    """No RoomIO text output at all (e.g. text_output=False): the avatar still gets the text."""
+    session = AgentSession()
+    session.output.audio = FakeAudioOutput()
+    room = FakeRoom()
+    avatar = talksign.AvatarSession(api_key=KEY, base_url=BASE, width=W, height=H)
+    try:
+        await avatar.start(session, room=room)
+        await session.start(Agent(instructions="test"))
+        wrapper = session.output.transcription
+        assert type(wrapper).__name__ == "_SigningTextOutput" and wrapper.next_in_chain is None
+    finally:
+        await avatar.aclose()
+        await session.aclose()

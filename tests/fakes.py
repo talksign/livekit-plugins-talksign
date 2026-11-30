@@ -33,16 +33,29 @@ class FakeLocalParticipant:
 
 
 class FakeRoom(rtc.EventEmitter):
-    """Looks like an ``rtc.Room`` to the plugin; never touches a server."""
+    """Looks like an ``rtc.Room`` to the plugin; never touches a server.
+
+    Like the real room, ``local_participant`` raises until the room is connected."""
 
     def __init__(self) -> None:
         super().__init__()
         self.name = "test-room"
-        self.local_participant = FakeLocalParticipant()
+        self._local = FakeLocalParticipant()
         self.connected = False
+
+    @property
+    def local_participant(self) -> FakeLocalParticipant:
+        if not self.connected:
+            raise Exception("cannot access local participant before connecting")
+        return self._local
 
     def isconnected(self) -> bool:
         return self.connected
+
+    def connect(self) -> None:
+        """What AgentSession.start does in a job: the room connects."""
+        self.connected = True
+        self.emit("connection_state_changed", rtc.ConnectionState.CONN_CONNECTED)
 
 
 class FakeAudioOutput(AudioOutput):
